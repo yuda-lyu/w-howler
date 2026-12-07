@@ -1,6 +1,7 @@
 {
   "name": "w-howler",
-  "version": "1.0.43",
+  "version": "1.0.44",
+  "description": "於瀏覽器播放音訊並回報播放進度之工具",
   "main": "dist/w-howler.umd.js",
   "dependencies": {
     "eventemitter3": "^5.0.1",
@@ -8,7 +9,7 @@
     "lodash-es": "^4.18.1"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -24,7 +25,10 @@
     "howler",
     "audio",
     "player",
-    "browser"
+    "browser",
+    "audio-player",
+    "音訊播放",
+    "播放器"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

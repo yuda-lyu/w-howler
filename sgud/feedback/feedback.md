@@ -1,0 +1,11 @@
+# 回饋
+
+本檔記錄任務中發現之自有套件、全域技能、全域設定之調整提案;只增不改,處置結果另記一列(`承接 #N`).一條一列.
+
+| 日期 | 類別 | 對象 | 內容 | 依據 |
+|---|---|---|---|---|
+| 2026-12-29 | 自有套件 | w-howler | #1 宣告 `wsemi` 為依賴後,以 `evEmit` 取代就地實作之 `emitSafe`;跨套件規格不許另寫等價實作,本輪因不得新增依賴而就地實作 | `src/WHowler.mjs` 之 `emitSafe`;規則帳本 R7 |
+| 2026-12-29 | 自有套件 | w-howler | #2 把 `w-playwright` 列為 `devDependencies`,使 `test/unit-browser-play.test.mjs` 之 11 案於 `npm test` 預設執行 | 未指定 `NODE_PATH` 時該 11 案為 pending;規則帳本〈測試〉 |
+| 2026-12-29 | 自有套件 | w-audioplayer-vue | #3 未註冊 `error` 監聽函數,音源無法播放時畫面沒有任何提示;且失敗後不再有 `refresh` 與 `end`,不會自動播下一首.建議註冊 `error` 並顯示訊息 | `src/components/WAudioplayerVue.vue` 之 `mounted` 只註冊 `refresh`、`end` |
+| 2026-12-29 | 自有套件 | w-audioplayer-vue | #4 清除全部項目時呼叫 `pause()` 而非 `stop()`,音源與計時器仍在,`refresh` 續發.建議改呼叫 `stop()` | `src/components/WAudioplayerVue.vue` 之 `adReset` |
+| 2026-12-29 | 自有套件 | w-howler | #5 承接 #1、#2:皆已採納並完成 | `package.json`、規則帳本 R7 |

@@ -1,15 +1,15 @@
 {
   "name": "w-howler",
-  "version": "1.0.50",
+  "version": "1.0.51",
   "description": "於瀏覽器播放音訊並回報播放進度之工具",
   "main": "dist/w-howler.umd.js",
   "dependencies": {
-    "eventemitter3": "^5.0.1",
     "howler": "^2.2.4",
-    "lodash-es": "^4.18.1"
+    "wsemi": "^1.9.129"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.45"
+    "w-package-tools": "^1.1.46",
+    "w-playwright": "^1.0.19"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

@@ -143,14 +143,63 @@ Add script for w-howler.
     wh.on('refresh', (r) => {
         document.querySelector('#msg').textContent = r.timeShow //目前時間/總長
     })
-    wh.on('error', (e) => console.log(e))
+    wh.on('error', ({ err }) => console.log(err.message, err.cause))
     function play(ele) {
         let file = ele.files[0]
-        let ext = file.name.split('.').pop()
+        let ext = file.name.split('.').pop().toLowerCase() //格式須為小寫
         wh.play(URL.createObjectURL(file), ext) //另有pause、resume、stop、seek
     }
 </script>
 ```
+
+一個實例同時只播一個音源,再次呼叫 `play` 即停止前一個.停止、播畢或失敗後即無音源.
+
+| 方法 | 說明 |
+| --- | --- |
+| `play(src, format)` | 播放.`src` 為網址或 base64 之 data URL,`format` 為副檔名(未給或 `null` 為 `'mp3'`);兩者皆可為非空字串或非空字串陣列.輸入無效時發出 `error`,且不停止播放中之音源 |
+| `pause()`、`resume()` | 暫停、由暫停處續播.載入中亦可呼叫:載入中暫停者於載入完成後不開始播放,續播後才播放.未暫停時續播不動作 |
+| `stop()` | 停止並釋放音源,不發出 `end`;載入中亦可呼叫 |
+| `seek(r)` | 跳至比例 `r` 處(0～1 之數字;小於 0 視為 0,大於 1 視為 1).其他輸入或時長尚不可得時不動作 |
+| `getSeek()` | 回傳 `{ t, tall, r }`:目前秒數、總秒數、比例;時長不可得時(如載入中)`tall` 與 `r` 為 0.無音源時回傳 `null` |
+| `getState()` | 回傳 `'loading'`、`'loaded'` 或 `'unloaded'`;無音源時回傳 `null` |
+| `on`、`once`、`off` 等 | 同 eventemitter3 |
+
+| 事件 | 時機 | 內容 |
+| --- | --- | --- |
+| `refresh` | 有音源時約每 50 毫秒一次(暫停時亦然),呼叫 `seek` 後另發一次 | `{ prog, timeNow, timeEnd, timeShow }`:百分比(0～100)、目前時間、總長、`目前時間/總長`;時長不可得時 `prog` 為 0,`timeEnd` 為 `00:00` |
+| `end` | 播畢時一次 | 無 |
+| `error` | 失敗時一次 | `{ err }`:`err` 為 `Error`,其 `message` 見下表,`cause` 為原因 |
+
+| `err.message` | 意義 |
+| --- | --- |
+| `invalid src: must be …`、`invalid format: must be …` | `play` 之輸入無效(無 `cause`),播放中之音源不受影響.`…` 為應給之種類 |
+| `can not play` | 建立、播放或暫停時拋錯 |
+| `loaderror` | 載入或解碼失敗,或格式不支援 |
+| `playerror` | 瀏覽器不允許播放 |
+
+監聽函數拋錯(或 `async` 監聽函數被拒絕)時,不影響其他監聽函數與播放,只於 console 輸出事件名稱與錯誤類型;需要細節者請於監聽函數內自行攔截.
+
+## Breaking changes
+
+### 晚於 1.0.50 之版本
+
+正常播放時事件之次序與內容不變.下列情形之行為改變:
+
+| 項目 | 改前 | 改後 | 使用端 |
+| --- | --- | --- | --- |
+| 停止、播畢或失敗之後 | `getState()` 為 `'unloaded'`,`getSeek()` 為物件,`refresh` 仍持續發出 | 兩者皆為 `null`,不再發出 `refresh` | 以 `getState() === 'unloaded'` 判斷已停止者改為判斷 `null`;需要把進度歸零者於呼叫 `stop` 後或 `end`、`error` 事件內自行處理 |
+| `error` 事件之內容 | `err` 為 `'loaderror'`、`'playerror'`,或 `{ from, err }` | `err` 一律為 `Error` | `err === 'loaderror'` 改為 `err.message === 'loaderror'`;`err.from`、`err.err` 改為 `err.message`(`'can not play'`)、`err.cause` |
+| 格式不支援 | 不發出任何事件 | 發出 `error`(`loaderror`) | 有 `error` 監聽函數者會收到 |
+| 載入中停止或換曲 | 前一個音源可能再發出 `error` 或 `end`,並停止新播放者 | 只有目前之音源會發出事件 | 為此加上之延遲或重試可移除 |
+| `play` 之輸入無效 | 先停止播放中之音源 | 發出 `error`,不停止播放中之音源 | 要停止者自行呼叫 `stop()` |
+| `src` 為陣列而含非字串之元素 | 略過該元素,播放其餘者 | 整個輸入無效 | 先濾除非字串之元素 |
+| `format` 為 `null`、`''` 或非字串 | 交由 howler 依網址判斷 | `null` 為 `'mp3'`,其餘為無效輸入 | 請給實際之副檔名 |
+| `seek` 之輸入 | 數字字串、`null`、布林等會被轉為數字;小於 0 者無作用,大於 1 者超出時長 | 只收有限數字,並限制於 0～1 | 字串先轉為數字 |
+| 時長不可得時 | `r`、`prog` 為 `NaN`(或 `Infinity`) | 為 0 | 以 `isNaN` 判斷載入中者改為 `getState() === 'loading'` 或 `getSeek().tall === 0` |
+| 未暫停時呼叫 `resume` | 另起一個聲音而疊播 | 不動作 | 無;為此加上之判斷可移除 |
+| 音源為不同網域而伺服器未允許跨網域讀取,或載入時連線中斷 | 載入完成而不播放,也不發出任何事件 | 以 HTML5 播放,仍失敗者發出 `error` | 無 |
+| `pause`、`resume` 於 howler 拋錯時 | 不處理 | 發出 `error`(`can not play`)並釋放音源 | 有 `error` 監聽函數者會收到 |
+| 監聽函數拋錯 | 成為未捕捉之例外,其後之監聽函數收不到該事件 | 只輸出於 console,其餘照常 | 靠全域錯誤事件收集者改於監聽函數內自行攔截 |
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-howler/global.html).

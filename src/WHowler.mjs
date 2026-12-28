@@ -1,10 +1,17 @@
 import hw from 'howler'
-import EventEmitter from 'eventemitter3'
 import toString from 'lodash-es/toString.js'
 import isNumber from 'lodash-es/isNumber.js'
+import isestr from 'wsemi/src/isestr.mjs'
+import evem from 'wsemi/src/evem.mjs'
+import evEmit from 'wsemi/src/evEmit.mjs'
+import getDiag from 'wsemi/src/getDiag.mjs'
 
 
 let Howl = hw.Howl
+
+
+//diag, 監聽函數失敗之診斷輸出, 只輸出固定字樣與錯誤類型
+let diag = getDiag()
 
 
 function fmtTime(t) {
@@ -24,199 +31,322 @@ function fmtTime(t) {
 }
 
 
+//toSec, 秒數; 載入中、串流或來源異常時howler可能給0、NaN或Infinity, 非正之有限數一律為0
+function toSec(v) {
+    return Number.isFinite(v) && v > 0 ? v : 0
+}
+
+
+//isStrs, 非空字串, 或元素皆為非空字串之非空陣列; 先展開使空洞亦受檢
+function isStrs(v) {
+    let vs = Array.isArray(v) ? [...v] : [v]
+    return vs.length > 0 && vs.every(isestr)
+}
+
+
+//genErr, 事件error之err, msg為固定字樣; cause以賦值給予, 因較舊之瀏覽器不收Error之第2參數
+function genErr(msg, cause) {
+    let err = new Error(msg)
+    err.cause = cause
+    return err
+}
+
+
+//unload, 卸載howl; howler 2.2.4之unload會先停止播放, 且載入中亦立即生效, 故不需先呼叫stop或輪詢其狀態
+function unload(howl) {
+    try {
+        howl.unload()
+    }
+    catch (e) {}
+}
+
+
 /**
  * 封裝音頻播放Howler
  *
  * See: {@link https://github.com/goldfire/howler.js/ Howler.js}
  *
- * @returns {Object} 回傳事件觸發器物件，包含seek、getSeek、getState、pause、resume、stop、play、end，play輸入為網址與副檔名(預設mp3)，包含on與emit事件，on為註冊監聽事件，emit為觸發事件
+ * 一個實例同時只播一個音源，再次呼叫play即停止前一個。停止、播畢或失敗後即無音源，此時getState與getSeek回傳null，seek、pause、resume、stop不動作，亦不再發出refresh
+ *
+ * 回傳物件之方法：
+ *
+ * play(src, format)：播放音源。src為網址或base64之data URL，須為非空字串或非空字串陣列(由howler取第一個可播放者)。format為副檔名，須為非空字串或非空字串陣列，未給或null時為'mp3'。輸入無效時發出error，且不停止播放中之音源
+ *
+ * pause()：暫停，載入中呼叫者於載入完成後不開始播放
+ *
+ * resume()：由暫停處續播，未暫停時不動作
+ *
+ * stop()：停止並釋放音源，不發出end，載入中亦可呼叫
+ *
+ * seek(r)：跳至比例r處，r須為有限數字，小於0視為0，大於1視為1，其他輸入或時長尚不可得時不動作
+ *
+ * getSeek()：回傳{ t, tall, r }，t為目前秒數，tall為總秒數，r為0至1之比例，時長不可得時(如載入中)tall與r為0；無音源時回傳null
+ *
+ * getState()：回傳'loading'、'loaded'或'unloaded'；無音源時回傳null
+ *
+ * on(name, fn)、once(name, fn)、off(name, fn)、emit(name, data)等：同eventemitter3
+ *
+ * 回傳物件之事件：
+ *
+ * refresh：有音源時約每50毫秒一次，暫停時亦然，呼叫seek後另發一次。傳入{ prog, timeNow, timeEnd, timeShow }，prog為0至100之百分比，timeNow與timeEnd為'mm:ss'(滿1小時為'hh:mm:ss')，timeShow為'timeNow/timeEnd'。時長不可得時prog為0，timeEnd為'00:00'
+ *
+ * end：播畢時一次，無傳入值
+ *
+ * error：失敗時一次，傳入{ err }，err為Error，其message為'invalid src: must be …'、'invalid format: must be …'(輸入無效)、'can not play'(建立、播放或暫停時拋錯)、'loaderror'(載入或解碼失敗、格式不支援)或'playerror'(瀏覽器不允許播放)，後三者之err.cause為原因。除輸入無效者外，音源已停止並釋放
+ *
+ * 監聽函數拋錯或所回傳之Promise被拒絕時，不影響其他監聽函數與播放，只於console輸出事件名稱與錯誤類型
+ *
+ * @returns {Object} 回傳事件觸發器物件，含方法play、pause、resume、stop、seek、getSeek、getState，以及eventemitter3之on、once、off、emit等方法，會發出事件refresh、end、error
+ * @example
+ *
+ * let wh = new WHowler()
+ *
+ * wh.on('refresh', (s) => {
+ *     console.log(s.prog, s.timeShow)
+ *     // => 50 '00:01/00:02'
+ * })
+ * wh.on('end', () => {
+ *     console.log('end')
+ * })
+ * wh.on('error', ({ err }) => {
+ *     console.log(err.message, err.cause)
+ *     // => loaderror Decoding audio data failed.
+ * })
+ *
+ * wh.play('https://example.com/a.mp3')
+ * wh.play('https://example.com/b.wav', 'wav') //停止前一個並改播此音源
+ *
+ * wh.seek(0.5)
+ * wh.pause()
+ * wh.resume()
+ * wh.stop()
+ *
  */
 function WHowler() {
-    let adp = null
+
+    //ses, 目前之工作階段, 一次播放為一個; 無音源時為null
+    //  howl與timer為其howler與refresh計時器; want為使用端是否要播放; loaded為是否載入完成; id為howler之聲音代號; on為howler是否播放中; busy為已要求播放而howler尚未實際開始
+    let ses = null
 
     //ev
-    let ev = new EventEmitter()
+    let ev = evem()
+
+    //emit, 逐一呼叫監聽函數, 其一失敗不影響其餘與播放; 須給funError, 否則evEmit另發內容不同之error事件
+    function emit(name, ...args) {
+        evEmit(ev, name, args, {
+            funError: (err) => {
+                diag(`[w-howler] ${name} listener threw`, diag.brief(err), undefined, 'error')
+            },
+        })
+    }
 
     function seek(r) {
-        if (adp === null) {
+        if (!Number.isFinite(r)) {
+            return
+        }
+        let s = getSeek()
+        if (s === null || s.tall === 0) {
             return
         }
         try {
-            let s = getSeek()
-            adp.seek(r * s.tall)
-            emitRefresh()
+            ses.howl.seek(Math.min(Math.max(r, 0), 1) * s.tall)
         }
         catch (e) {}
+        setTimeout(emitRefresh, 1) //延後發出, 避免於refresh監聽函數內呼叫seek時遞迴
     }
     ev.seek = seek
 
     function getSeek() {
-        let r = null
-        if (adp === null) {
-            return r
+        if (ses === null) {
+            return null
         }
         try {
-            let t = adp.seek()
-            let tall = adp.duration()
+            let t = ses.howl.seek()
+            let tall = ses.howl.duration()
             if (isNumber(t) && isNumber(tall)) {
-                r = {
+                t = toSec(t)
+                tall = toSec(tall)
+                return {
                     t,
                     tall,
-                    r: t / tall,
+                    r: tall > 0 ? t / tall : 0,
                 }
             }
         }
         catch (e) {}
-        return r
+        return null
     }
     ev.getSeek = getSeek
 
     function getState() {
-        let r = null
-        if (adp === null) {
-            return r
+        if (ses === null) {
+            return null
         }
-        try {
-            r = adp.state()
-        }
-        catch (e) {}
-        return r
+        return ses.howl.state()
     }
     ev.getState = getState
 
     function pause() {
-        if (adp === null) {
+        if (ses === null) {
             return
         }
-        try {
-            adp.pause()
-        }
-        catch (e) {}
+        ses.want = false
+        ses.sync()
     }
     ev.pause = pause
 
     function resume() {
-        if (adp === null) {
+        if (ses === null) {
             return
         }
-        try {
-            adp.play()
-        }
-        catch (e) {}
+        ses.want = true
+        ses.sync()
     }
     ev.resume = resume
 
-    function stopForce(adpTar) {
-        try {
-            adpTar.stop()
-            adpTar.unload()
-        }
-        catch (e) {
-            // console.log('stopForce', e)
-        }
-    }
-
-    function stopTar(adpTar) {
-        if (adpTar === null) {
-            return
-        }
-        let t = setInterval(() => { //為loading時可能無法呼叫stop與unload, 故得用timer偵測
-            stopForce(adpTar)
-            if (adpTar.state() === 'unloaded') {
-                adpTar = null
-                clearInterval(t)
-            }
-        }, 1)
-    }
-
+    //stop, 工作階段之唯一收尾處(停止、換曲、播畢、失敗皆經此), 可重複呼叫
     function stop() {
-        if (adp === null) {
+        if (ses === null) {
             return
         }
-        stopTar(adp)
+        let { howl, timer } = ses
+        ses = null
+        clearInterval(timer)
+        unload(howl)
     }
     ev.stop = stop
 
-    function play(src, format = 'mp3') {
+    function play(src, format) {
 
         //src可為url或base64格式(可通過blob2b64取得)
 
-        //check
-        if (adp !== null) {
-            let adpTar = adp
-            stopTar(adpTar)
+        //format
+        if (format === undefined || format === null) {
+            format = 'mp3'
         }
 
-        //play
-        try {
-            adp = new Howl({
-                src,
-                format,
-            })
+        //check, 須先於stop, 輸入無效時不影響播放中之音源
+        if (!isStrs(src)) {
+            emitError('invalid src: must be a non-empty string or a non-empty array of non-empty strings')
+            return
         }
-        catch (err) {
-            emitError({ from: 'new Howl', err })
+        if (!isStrs(format)) {
+            emitError('invalid format: must be a non-empty string or a non-empty array of non-empty strings')
             return
         }
 
+        //stop
+        stop()
+
+        //one, 本次之工作階段, 其howl與timer於下方建立後填入
+        let one = { want: true, on: false }
+
+        //sync, 使howler與want一致; 只用一個聲音(以id指定), 且於載入完成後才要求播放, 不使用howler之載入中佇列:
+        //  howler於播放中、載入中或瀏覽器尚未允許出聲時再收到play者會另起一個聲音而疊播, 連線失敗改以HTML5重新載入時則丟棄先前之play
+        one.sync = () => {
+            if (!one.loaded || one.busy || one.want === one.on) {
+                return
+            }
+            try {
+                if (!one.want) {
+                    one.on = false
+                    one.howl.pause(one.id)
+                }
+                else if (one.id === undefined) {
+                    one.busy = true
+                    one.id = one.howl.play()
+                }
+                else if (!one.howl.playing(one.id)) { //仍為播放中者, 先前之pause尚在howler之佇列, 待其pause事件
+                    one.busy = true
+                    one.howl.play(one.id)
+                }
+            }
+            catch (err) {
+                finish('error', { err: genErr('can not play', err) })
+            }
+        }
+
+        //onHowl, howler實際開始播放(on為true)或暫停(on為false)
+        let onHowl = (on) => {
+            if (ses !== one || (one.busy && !on)) {
+                return
+            }
+            one.busy = false
+            one.on = on
+            one.sync()
+        }
+
+        //finish, howler之事件為非同步, 送達時本次可能已收尾, 此時不發事件亦不影響目前之工作階段
+        //  已收尾者再卸載一次: 載入中卸載後若連線失敗, howler會改以HTML5重新載入該音源
+        let finish = (name, ...args) => {
+            if (ses !== one) {
+                unload(one.howl)
+                return
+            }
+            stop()
+            emit(name, ...args)
+        }
+
+        //play, 監聽函數須於建構時給予, howler於建構途中即可能發出loaderror(如格式不支援)
         try {
-            adp.play()
+            one.howl = new Howl({
+                src,
+                format,
+                onload: () => {
+                    if (ses !== one) {
+                        unload(one.howl)
+                        return
+                    }
+                    one.loaded = true
+                    one.sync()
+                },
+                onplay: () => {
+                    onHowl(true)
+                },
+                onpause: () => {
+                    onHowl(false)
+                },
+                onloaderror: (id, cause) => {
+                    finish('error', { err: genErr('loaderror', cause) })
+                },
+                onplayerror: (id, cause) => {
+                    finish('error', { err: genErr('playerror', cause) })
+                },
+                onend: () => {
+                    finish('end')
+                },
+            })
+            ses = one
         }
         catch (err) {
-            emitError({ from: 'play', err })
+            stop()
+            emitError('can not play', err)
             return
         }
 
         //refresh
-        adp.timer = setInterval(() => {
-            //console.log('timer refresh', adp.timer)
-            emitRefresh()
-        }, 50)
-
-        //loaderror
-        adp.on('loaderror', function() {
-            emitError('loaderror')
-            stop()
-        })
-
-        //playerror
-        adp.on('playerror', function() {
-            emitError('playerror')
-            stop()
-        })
-
-        //end
-        adp.on('end', function() {
-            emitFinish()
-            stop()
-        })
+        one.timer = setInterval(emitRefresh, 50)
 
     }
     ev.play = play
 
-    function emitFinish() {
-        setTimeout(function() {
-            ev.emit('end')
-        }, 1)
-    }
-
-    function emitError(err) {
-        setTimeout(function() {
-            ev.emit('error', { err })
+    //emitError, 延後發出, 使呼叫play後才註冊之監聽函數亦能收到
+    function emitError(msg, cause) {
+        setTimeout(() => {
+            emit('error', { err: genErr(msg, cause) })
         }, 1)
     }
 
     function emitRefresh() {
-        setTimeout(function() {
-            let s = getSeek()
-            if (s !== null) {
-                let prog = s.r * 100
-                let timeNow = fmtTime(s.t)
-                let timeEnd = fmtTime(s.tall)
-                let timeShow = `${timeNow}/${timeEnd}`
-                ev.emit('refresh', { prog, timeNow, timeEnd, timeShow })
-            }
-        }, 1)
+        let s = getSeek()
+        if (s === null) {
+            return
+        }
+        let prog = s.r * 100
+        let timeNow = fmtTime(s.t)
+        let timeEnd = fmtTime(s.tall)
+        let timeShow = `${timeNow}/${timeEnd}`
+        emit('refresh', { prog, timeNow, timeEnd, timeShow })
     }
 
     return ev

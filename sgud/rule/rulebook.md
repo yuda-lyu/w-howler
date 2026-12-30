@@ -23,7 +23,7 @@
 
 - 規則:howler 之事件為非同步送達,可能晚於停止或換曲.監聽函數皆先比對 `ses !== one`,已收尾者不發事件、不影響目前之音源,只再卸載一次(載入中卸載後若連線失敗,howler 會改以 HTML5 重新載入該音源).
 - 規則:監聽函數於建構 `Howl` 時以 `onload`、`onloaderror`、`onplayerror`、`onend` 給予,不於建構後以 `on` 註冊:howler 於建構途中即可能發出 `loaderror`(格式不支援、瀏覽器無音訊功能),其後才註冊者收不到.
-- 盤點:`grep -c "ses !== one" src/WHowler.mjs` 得 3(`finish`、`onHowl` 與 `onload`);`grep -nE "howl\.on\(" src/WHowler.mjs` 得 0.
+- 盤點:`grep -c "ses !== one" src/WHowler.mjs` 得 4(`finish`、`onHowl`、`onload` 與 `onseek`),`grep -c "ses === one" src/WHowler.mjs` 得 2(`onHowl` 於同步之後、`onpause`);`grep -nE "howl\.on\(" src/WHowler.mjs` 得 0.
 - 測試:session〈換曲〉〈停止〉、〈失敗〉之建構途中者;browser 載入中換曲(data URL、網址)、載入中停止、連線中斷、格式不支援.
 
 ## R4 失敗一律以 error 事件告知
@@ -46,11 +46,13 @@
 
 - 規則:`getSeek()` 為唯一取值處,`refresh` 之內容由它導出.秒數與時長非正之有限數者(載入中為 0,串流為 `Infinity`)視為 0;時長為 0 時 `r`、`prog` 為 0,`timeEnd` 為 `00:00`.故時間字串不含 `NaN`、`Infinity` 與負號.
 - 規則:時長可得時,秒數先以時長為上限,再導出 `r`、`prog` 與時間字串,故 `r` 不大於 1,`prog` 不大於 100,`timeNow` 不大於 `timeEnd`.howler 之秒數以經過時間推算,主執行緒忙碌而播畢之事件未送達前會大於時長.
+- 規則:播畢時 howler 先把秒數歸零才送出 `end`,其間 `getSeek()` 取時長而不回到 0.以[秒數為 0、應為播放中(`on`)、沒有未完成之跳轉、`playing()` 為 `false`、`state()` 為 `'loaded'`]判定;末項因 HTML5 於跳轉後重新緩衝時 `playing()` 亦為 `false`.
 - 規則:`seek` 後另發之 `refresh` 於同一段程式內連續呼叫者只發一次,停止或換曲後不發,`howl.seek()` 拋錯者不另排(先前所排者照發).
 - 規則:`seek(r)` 只收有限數字,小於 0 視為 0,大於 1 視為 1;其他型別(含數字字串與布林)及時長不可得時不動作.
+- 規則:跳轉一律經工作階段之 `jump`(R8);尚未套用或完成者之目標記於 `at`,其間 `getSeek()` 取 `at`.
 - 盤點:`grep -c "\.duration()" src/WHowler.mjs` 得 1;`grep -c "fmtTime(" src/WHowler.mjs` 得 3(定義 1,使用 2,皆取自 `getSeek()`).
 - 盤點:`grep -c "Math.min(t, tall)" src/WHowler.mjs` 得 1(於 `getSeek()`).
-- 測試:progress 全檔;browser 暫停跳轉、跳至大於 1 之比例、音源結尾時主執行緒忙碌.
+- 測試:progress 全檔;browser 暫停跳轉、跳至大於 1 之比例、音源結尾時主執行緒忙碌、載入中暫停後跳轉.
 
 ## R6 輸入檢測先於任何動作
 
@@ -69,9 +71,12 @@
 ## R8 一個音源只有一個聲音,howler 依使用端之意向同步
 
 - 規則:`play`、`pause`、`resume` 只改工作階段之 `want`(是否要播放),由 `sync` 使 howler 與之一致:載入完成(`loaded`)後才要求播放;以首次 `play()` 所得之代號 `id` 指定同一個聲音;已要求播放而 howler 尚未發出 `play` 事件者(`busy`,如瀏覽器尚未允許出聲、HTML5 之播放為非同步)不再呼叫 howler,待其事件送達再同步;先前之暫停尚在 howler 之佇列者(`playing(id)` 仍為 `true`)待其 `pause` 事件.
+- 規則:`jump(t)` 跳轉:前一動作尚未完成(`busy`)者只記下 `at`,待其完成時由 `onHowl` 套用,連續多次者只套用最後一次;播放中者設 `busy`,待 `seek` 事件才算完成;暫停中(含載入後尚未播放過)者只記下 `at`,續播時由 `seekAt` 於 `play` 之前套用一次,howler 拋錯者由原位置起播.
+- 規則:howler 之事件不依發出之先後送達(皆以 `setTimeout 0` 送出,巢狀較深者被瀏覽器延後約 4 毫秒),故事件只用來得知所要求之動作已完成,不據以改記為已暫停:`pause` 事件只觸發 `sync`;`seek` 事件以數目辨認,`seekHowl` 每跳轉一次加一(`nSeek`),全數送達且有播放中之跳轉待完成(`seeking`)者才算完成.
+- 理由:以 HTML5 播放時,howler 對播放中之跳轉先停下,稍後才另行播放,其間之 `pause` 會被蓋過;播放尚未實際開始時之跳轉只排入佇列而不執行.瀏覽器之 `<audio>` 於前一次跳轉完成前連續跳轉者,時有時無地停在跳轉中而不能播放,故暫停中不逐次轉給 howler.
 - 理由:howler 2.2.4 於播放中、載入中或尚未允許出聲時再收到不帶代號之 `play()` 會另起一個聲音而疊播;連線失敗改以 HTML5 重新載入時丟棄先前排入之 `play`(升級 howler 時以 browser 重驗).
-- 盤點:`grep -c "howl\.play(" src/WHowler.mjs` 得 2、`grep -c "howl\.pause(" src/WHowler.mjs` 得 1,皆於 `sync` 內.
-- 測試:session〈暫停與續播〉;browser 播放中續播、載入中暫停、不同網域、載入時連線中斷、尚未允許出聲.
+- 盤點:`grep -c "howl\.play(" src/WHowler.mjs` 得 2、`grep -c "howl\.pause(" src/WHowler.mjs` 得 1,皆於 `sync` 內;`grep -c "howl\.seek(t" src/WHowler.mjs` 得 1,於 `seekHowl` 內.
+- 測試:session〈暫停與續播〉、progress〈seek〉;browser 播放中續播、載入中暫停、不同網域、載入時連線中斷、尚未允許出聲、跳轉後隨即暫停、續播後隨即跳轉、暫停中連續跳轉(兩種播放方式,HTML5 另以 12 個音源同時驗).
 
 ## R9 公開之示範與程式相符
 

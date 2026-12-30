@@ -138,7 +138,7 @@ function unload(howl) {
 function WHowler() {
 
     //ses, 目前之工作階段, 一次播放為一個; 無音源時為null
-    //  howl與timer為其howler與refresh計時器; tmSeek為呼叫seek後另發refresh之計時器; want為使用端是否要播放; loaded為是否載入完成; id為howler之聲音代號; on為howler是否播放中; busy為已要求播放而howler尚未實際開始
+    //  howl與timer為其howler與refresh計時器; tmSeek為呼叫seek後另發refresh之計時器; want為使用端是否要播放; loaded為是否載入完成; id為howler之聲音代號; on為howler是否播放中; busy為已要求播放或跳轉而howler尚未完成; at為尚未完成之跳轉秒數, seeking為已交給howler而尚未完成者, 皆無者為null
     let ses = null
 
     //tmFail, 建立howler時拋錯者延後發出error之計時器; 該次播放沒有工作階段可持有, 其後再播放或停止時由stop清除
@@ -164,12 +164,7 @@ function WHowler() {
         if (s === null || s.tall === 0) {
             return
         }
-        let t = Math.min(Math.max(r, 0), 1) * s.tall
-        try {
-            //一併給聲音代號: howler之seek只收到一個引數時, 恰等於某聲音代號者視為查詢而不跳轉; 尚未播放過者沒有代號
-            ses.id === undefined ? ses.howl.seek(t) : ses.howl.seek(t, ses.id)
-        }
-        catch (e) {
+        if (!ses.jump(Math.min(Math.max(r, 0), 1) * s.tall)) {
             return
         }
         clearTimeout(ses.tmSeek)
@@ -182,11 +177,14 @@ function WHowler() {
             return null
         }
         try {
-            let t = ses.howl.seek()
+            let t = ses.at === null ? ses.howl.seek() : ses.at
             let tall = ses.howl.duration()
             if (isNumber(t) && isNumber(tall)) {
                 t = toSec(t)
                 tall = toSec(tall)
+                if (t === 0 && ses.at === null && ses.on && !ses.howl.playing() && ses.howl.state() === 'loaded') {
+                    t = tall //播畢: howler先歸零才送出end事件, 其間取時長; HTML5於跳轉後須重新緩衝時亦非播放中, 惟其狀態為loading
+                }
                 if (tall > 0) { //howler之秒數以經過時間推算, 播畢之事件送達前可大於時長
                     t = Math.min(t, tall)
                 }
@@ -267,7 +265,29 @@ function WHowler() {
         stop()
 
         //one, 本次之工作階段, 其howl與timer於下方建立後填入
-        let one = { want: true, on: false }
+        let one = { want: true, on: false, at: null, seeking: null, nSeek: 0 }
+
+        //seekHowl, 向howler跳轉至t秒並計其seek事件之數, howler拋錯者回傳false
+        let seekHowl = (t) => {
+            one.nSeek++
+            try {
+                //一併給聲音代號: howler之seek只收到一個引數時, 恰等於某聲音代號者視為查詢而不跳轉; 尚未播放過者沒有代號
+                one.id === undefined ? one.howl.seek(t) : one.howl.seek(t, one.id)
+                return true
+            }
+            catch (err) {
+                one.nSeek--
+                return false
+            }
+        }
+
+        //seekAt, 起播之前套用暫停中所記之跳轉, howler拋錯者由原位置起播
+        let seekAt = () => {
+            if (one.at !== null) {
+                seekHowl(one.at)
+                one.at = null
+            }
+        }
 
         //sync, 使howler與want一致; 只用一個聲音(以id指定), 且於載入完成後才要求播放, 不使用howler之載入中佇列:
         //  howler於播放中、載入中或瀏覽器尚未允許出聲時再收到play者會另起一個聲音而疊播, 連線失敗改以HTML5重新載入時則丟棄先前之play
@@ -282,10 +302,12 @@ function WHowler() {
                 }
                 else if (one.id === undefined) {
                     one.busy = true
+                    seekAt()
                     one.id = one.howl.play()
                 }
                 else if (!one.howl.playing(one.id)) { //仍為播放中者, 先前之pause尚在howler之佇列, 待其pause事件
                     one.busy = true
+                    seekAt()
                     one.howl.play(one.id)
                 }
             }
@@ -294,14 +316,36 @@ function WHowler() {
             }
         }
 
-        //onHowl, howler實際開始播放(on為true)或暫停(on為false)
-        let onHowl = (on) => {
-            if (ses !== one || (one.busy && !on)) {
+        //jump, 跳轉至t秒, howler拋錯者回傳false
+        //  前一動作尚未完成者只記下, 待其完成時由onHowl套用: howler以HTML5播放時, 播放未實際開始前之跳轉會遺失, 播放中之跳轉則另於稍後再播放, 其間暫停者會被蓋過
+        //  暫停中者只記下, 待續播時由sync套用: 瀏覽器之audio元素於前一次跳轉完成前連續跳轉者, 可能一直停在跳轉中而不能播放
+        one.jump = (t) => {
+            one.at = t
+            if (one.busy || !one.on) {
+                return true
+            }
+            one.busy = true
+            one.seeking = t
+            if (seekHowl(t)) {
+                return true
+            }
+            one.busy = false
+            one.seeking = null
+            one.at = null
+            return false
+        }
+
+        //onHowl, howler已完成所要求之播放或跳轉
+        let onHowl = () => {
+            if (ses !== one) {
                 return
             }
             one.busy = false
-            one.on = on
+            one.on = true
             one.sync()
+            if (ses === one && one.at !== null) { //須於sync之後: 使用端已暫停者先暫停才跳轉
+                one.jump(one.at)
+            }
         }
 
         //finish, howler之事件為非同步, 送達時本次可能已收尾, 此時不發事件亦不影響目前之工作階段
@@ -328,11 +372,23 @@ function WHowler() {
                     one.loaded = true
                     one.sync()
                 },
-                onplay: () => {
-                    onHowl(true)
-                },
+                onplay: onHowl,
                 onpause: () => {
-                    onHowl(false)
+                    //howler之事件未必依發出之先後送達, 續播之後才收到先前之pause者不可據以認定已暫停; 只供先前之pause尚在howler之佇列時又續播者於此起播
+                    if (ses === one) {
+                        one.sync()
+                    }
+                },
+                onseek: () => {
+                    one.nSeek--
+                    if (ses !== one || one.seeking === null || one.nSeek > 0) {
+                        return //起播之前之跳轉已即時完成, 其事件可遲至其後播放中之跳轉完成之前才送達, 故以數目辨認
+                    }
+                    if (one.want && one.at === one.seeking) {
+                        one.at = null //已跳至, 其間未另行跳轉或暫停
+                    }
+                    one.seeking = null
+                    onHowl()
                 },
                 onloaderror: (id, cause) => {
                     finish('error', { err: genErr('loaderror', cause) })

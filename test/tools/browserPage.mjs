@@ -57,7 +57,7 @@ async function bundleSrc(out = { format: 'iife', name: 'WHowler' }) {
 }
 
 
-//startServer, 路徑: /空白頁, /wav?ms=音源, /hold與/cut扣住回應至呼叫release(前者給音源, 後者中斷連線, 惟<audio>之請求一律給音源), /bad非音訊內容, 其餘404
+//startServer, 路徑: /空白頁, /wav?ms=音源, /hold與/cut扣住回應至呼叫release(前者給音源, 後者中斷連線, 惟<audio>之請求一律給音源, 並支援Range, 否則瀏覽器不能跳轉), /bad非音訊內容, 其餘404
 async function startServer() {
     let helds = []
     let send = (res, st, type, body) => {
@@ -66,7 +66,18 @@ async function startServer() {
     }
     let sv = http.createServer((req, res) => {
         let u = new URL(req.url, 'http://127.0.0.1')
-        let wav = () => send(res, 200, 'audio/wav', genWav(Number(u.searchParams.get('ms') ?? 300)))
+        let wav = () => {
+            let b = genWav(Number(u.searchParams.get('ms') ?? 300))
+            let m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
+            if (m === null) {
+                send(res, 200, 'audio/wav', b)
+                return
+            }
+            let i0 = Number(m[1])
+            let i1 = m[2] === '' ? b.length - 1 : Math.min(Number(m[2]), b.length - 1)
+            res.setHeader('Content-Range', `bytes ${i0}-${i1}/${b.length}`)
+            send(res, 206, 'audio/wav', b.subarray(i0, i1 + 1))
+        }
         if (u.pathname === '/') {
             send(res, 200, 'text/html', Buffer.from('<!doctype html><meta charset="utf-8"><title>test</title>'))
         }

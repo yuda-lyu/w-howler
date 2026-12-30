@@ -307,6 +307,181 @@ describe('unit-browser-play', function() {
         assert.deepEqual(r, { start: 1, errors: 0, state: null })
     })
 
+    //seekBefore, 載入中即暫停, 載入完成後跳轉至0.4再續播, 回傳各時之位置; 由頁面執行
+    let seekBefore = async () => {
+        let { wh, rec } = window
+        let wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+        while (wh.getState() !== 'loaded') {
+            await wait(5)
+        }
+        let t0 = wh.getSeek().t
+        wh.seek(0.4)
+        let t1 = wh.getSeek().t
+        await wait(80)
+        let t2 = wh.getSeek().t
+        let start = window.nStart
+        let ts = []
+        wh.on('refresh', () => ts.push(wh.getSeek().t))
+        let pm = rec.until('end')
+        let tm = performance.now()
+        wh.resume()
+        await pm
+        return { t0, t1, t2, start, ts, ms: performance.now() - tm, errors: rec.count('error'), starts: window.nStart }
+    }
+
+    //chkSeekBefore, 總長1.5秒而由0.6秒處起播
+    let chkSeekBefore = (r) => {
+        assert.equal(r.t0, 0)
+        assert.equal(r.start, 0, '前提: 跳轉時尚未播放過')
+        assert.ok(Math.abs(r.t1 - 0.6) < 1e-3, String(r.t1))
+        assert.equal(r.t2, r.t1, '續播前位置不變')
+        assert.ok(r.ts.length > 0 && r.ts.every((t) => t >= r.t1 - 0.01), JSON.stringify(r.ts))
+        assert.ok(r.ms < 1450, `由0.6秒處起播者應約0.9秒播畢, 實得${Math.round(r.ms)}毫秒`)
+        assert.equal(r.errors, 0)
+    }
+
+    it('載入中暫停而尚未播放過者, 載入後跳轉, 續播時由該處起播', async function() {
+        await page.evaluate(() => {
+            window.wh = new WHowler()
+            window.rec = record(window.wh)
+            window.wh.play(urlWav(1500), 'wav')
+            window.wh.pause()
+        })
+        chkSeekBefore(await page.evaluate(seekBefore))
+    })
+
+    it('以HTML5播放而載入中暫停、尚未播放過者, 載入後跳轉, 續播時由該處起播', async function() {
+        await page.evaluate((url) => {
+            window.wh = new WHowler()
+            window.rec = record(window.wh)
+            window.wh.play(url, 'wav')
+            window.wh.pause()
+        }, `${bw.sv.base}/cut?ms=1500`)
+        let tmRelease = setInterval(() => bw.sv.release(), 20)
+        let r = null
+        try {
+            r = await page.evaluate(seekBefore)
+            assert.equal(await page.evaluate(() => Howler._howls.length), 0)
+        }
+        finally {
+            clearInterval(tmRelease)
+        }
+        chkSeekBefore(r)
+    })
+
+    for (let kind of ['Web Audio', 'HTML5']) {
+
+        //playSeek, 播放總長1.5秒之音源, 開始前進後執行act(於頁面內), 隨即、200毫秒後及再續播前進後各取一次位置
+        let playSeek = async (act) => {
+            let tmRelease = setInterval(() => bw.sv.release(), 20)
+            let r = null
+            try {
+                r = await page.evaluate(async ({ url, act }) => {
+                    let wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+                    let wh = new WHowler()
+                    let rec = record(wh)
+                    wh.play(url === '' ? urlWav(1500) : url, 'wav')
+                    while (!(wh.getSeek().t > 0.05)) {
+                        await wait(10)
+                    }
+                    if (act === 'seek-pause') {
+                        wh.seek(0.4)
+                        wh.pause()
+                    }
+                    else if (act === 'pause-seeks') {
+                        wh.pause()
+                        await wait(100)
+                        for (let r of [0.4, 0.1, 0.4]) {
+                            wh.seek(r)
+                        }
+                    }
+                    else {
+                        wh.pause()
+                        await wait(100)
+                        wh.resume()
+                        wh.seek(0.4)
+                    }
+                    let t1 = wh.getSeek().t
+                    await wait(200)
+                    let t2 = wh.getSeek().t
+                    let html5 = Howler._howls[0]._html5
+                    wh.resume()
+                    for (let i = 0; i < 300 && !(wh.getSeek().t > t2 + 0.05); i++) {
+                        await wait(10)
+                    }
+                    let t3 = wh.getSeek().t
+                    wh.stop()
+                    return { html5, t1, t2, t3, errors: rec.count('error') }
+                }, { act, url: kind === 'HTML5' ? `${bw.sv.base}/cut?ms=1500` : '' })
+            }
+            finally {
+                clearInterval(tmRelease)
+            }
+            assert.equal(r.html5, kind === 'HTML5', '前提: 播放方式')
+            assert.ok(Math.abs(r.t1 - 0.6) < 1e-3, JSON.stringify(r))
+            assert.ok(r.t3 > r.t2 + 0.05 && r.t3 <= 1.5, JSON.stringify(r))
+            assert.equal(r.errors, 0)
+            return r
+        }
+
+        it(`${kind}: 播放中跳轉後隨即暫停者, 停在新位置不再前進, 續播後前進`, async function() {
+            let r = await playSeek('seek-pause')
+            assert.ok(Math.abs(r.t2 - 0.6) < 1e-3, JSON.stringify(r))
+        })
+
+        it(`${kind}: 暫停中連續跳轉者, 停在最後一次之位置, 續播後由該處前進`, async function() {
+            let r = await playSeek('pause-seeks')
+            assert.ok(Math.abs(r.t2 - 0.6) < 1e-3, JSON.stringify(r))
+        })
+
+        it(`${kind}: 暫停中續播後隨即跳轉者, 由新位置前進`, async function() {
+            let r = await playSeek('resume-seek')
+            assert.ok(r.t2 > 0.6, JSON.stringify(r))
+        })
+
+    }
+
+    it('HTML5: 暫停中連續跳轉後續播者, 同時12個音源皆由最後一次之位置前進', async function() {
+        //瀏覽器之audio元素於前一次跳轉完成前連續跳轉者, 時有時無地停在跳轉中而不能播放, 故以多個音源同時驗
+        let tmRelease = setInterval(() => bw.sv.release(), 20)
+        let rs = null
+        try {
+            rs = await page.evaluate(async (url) => {
+                let wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+                let one = async (i) => {
+                    let wh = new WHowler()
+                    let rec = record(wh)
+                    wh.play(`${url}&i=${i}`, 'wav')
+                    while (!(wh.getSeek().t > 0.05)) {
+                        await wait(10)
+                    }
+                    wh.pause()
+                    await wait(20)
+                    for (let r of [0.4, 0.1, 0.4]) {
+                        wh.seek(r)
+                    }
+                    await wait(200)
+                    let t1 = wh.getSeek().t
+                    wh.resume()
+                    for (let i = 0; i < 100 && !(wh.getSeek().t > t1 + 0.05); i++) {
+                        await wait(10)
+                    }
+                    let t2 = wh.getSeek().t
+                    wh.stop()
+                    return { t1, t2, errors: rec.count('error') }
+                }
+                return Promise.all(Array.from({ length: 12 }, (_, i) => one(i)))
+            }, `${bw.sv.base}/cut?ms=1500`)
+        }
+        finally {
+            clearInterval(tmRelease)
+        }
+        assert.equal(rs.length, 12)
+        for (let r of rs) {
+            assert.ok(Math.abs(r.t1 - 0.6) < 1e-3 && r.t2 > 0.65 && r.t2 <= 1.5 && r.errors === 0, JSON.stringify(rs))
+        }
+    })
+
     it('瀏覽器尚未允許出聲時播放並重複續播, 於使用者點擊後只起播一次並播至結束', async function() {
         let { page, until } = await bw.newQuietPage(async () => {
             let wh = new WHowler()

@@ -45,10 +45,16 @@ Add script for w-howler.
 #### Example for audio play:
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-howler/blob/master/web.html)]
 ```alias
-<body>
+<body style="padding:0; margin:0; font-family:'Microsoft JhengHei','Avenir','Helvetica';">
 
     <script>
         let WHowler = window['w-howler']
+
+        //getFormat, 由檔名取小寫之副檔名作為格式, 因選檔所得之blob網址無副檔名; 檔名亦無副檔名者不給(以mp3處理)
+        function getFormat(name){
+            let m=name.match(/\.([^.]+)$/)
+            return m?m[1].toLowerCase():undefined
+        }
     </script>
 
     <div style="margin:20px; padding-bottom:10px;">
@@ -59,25 +65,56 @@ Add script for w-howler.
     </div>
 
     <script>
-        let wh1 = new WHowler()
+        let wh1=null
 
         function whPlay1(ele){
-            let files=ele.files
-            let file=files[0]
-            let src=URL.createObjectURL(file)
+            let src
+            let format
+            try{
+                let files=ele.files
+                let file=files[0]
+                src=URL.createObjectURL(file)
+                format=getFormat(file.name)
+            }
+            catch (e) {
+                return
+            }
+
+            //whStop1
+            whStop1()
 
             //play
-            wh1.play(src)
+            wh1 = new WHowler()
+            wh1.play(src,format)
 
             //getSeek
-            setInterval(function(){
+            wh1.timer=setInterval(function(){
                 document.querySelector('#msg1').innerHTML=JSON.stringify(wh1.getSeek())
             },1000)
+
+            //error
+            wh1.on('error',function({ err }){
+                whStop1()
+                document.querySelector('#msg1').innerHTML=err.message
+            })
+
+            //end
+            wh1.on('end',function(){
+                whStop1()
+            })
 
         }
 
         function whStop1(){
-            wh1.stop()
+            try{
+                wh1.stop()
+                clearInterval(wh1.timer)
+            }
+            catch(e){
+                // console.log(e)
+            }
+            wh1=null
+            document.querySelector('#msg1').innerHTML=''
         }
 
     </script>
@@ -90,40 +127,82 @@ Add script for w-howler.
     </div>
 
     <script>
-        let wh2 = new WHowler()
+        let wh2=null
 
         function whPlay2(ele){
-            let files=ele.files
-            let file=files[0]
-            let src=URL.createObjectURL(file)
+            let src
+            let format
+            try{
+                let files=ele.files
+                let file=files[0]
+                src=URL.createObjectURL(file)
+                format=getFormat(file.name)
+            }
+            catch (e) {
+                return
+            }
+
+            //whStop2
+            whStop2()
 
             //play
-            wh2.play(src)
+            wh2 = new WHowler()
+            wh2.play(src,format)
 
             //getSeek
-            setInterval(function(){
+            wh2.timer=setInterval(function(){
                 document.querySelector('#msg2').innerHTML=JSON.stringify(wh2.getSeek())
             },1000)
 
-            //seek to 50% in 6 sec.
-            setTimeout(function(){
-                wh2.seek(0.5)
-            },6000)
+            //steps, 於whStop2清除, 故停止、播畢、失敗或改選他檔後不再執行
+            wh2.steps=[
 
-            //pause in 9 sec.
-            setTimeout(function(){
-                wh2.pause()
-            },9000)
+                //seek, 第6秒seek指定比例位置
+                setTimeout(function(){
+                    console.log('wh2.seek(0.5)')
+                    wh2.seek(0.5) //直接跳到歌曲一半處
+                },6000),
 
-            //resume in 12 sec.
-            setTimeout(function(){
-                wh2.resume()
-            },12000)
+                //pause, 第9秒pause
+                setTimeout(function(){
+                    console.log('wh2.pause')
+                    wh2.pause()
+                },9000),
+
+                //resume, 第12秒resume
+                setTimeout(function(){
+                    console.log('wh2.resume')
+                    wh2.resume()
+                },12000),
+
+            ]
+
+            //error
+            wh2.on('error',function({ err }){
+                whStop2()
+                document.querySelector('#msg2').innerHTML=err.message
+            })
+
+            //end
+            wh2.on('end',function(){
+                whStop2()
+            })
 
         }
 
         function whStop2(){
-            wh2.stop()
+            try{
+                wh2.stop()
+                clearInterval(wh2.timer)
+                wh2.steps.forEach(function(t){
+                    clearTimeout(t)
+                })
+            }
+            catch(e){
+                // console.log(e)
+            }
+            wh2=null
+            document.querySelector('#msg2').innerHTML=''
         }
 
     </script>
@@ -156,23 +235,23 @@ Add script for w-howler.
 
 | 方法 | 說明 |
 | --- | --- |
-| `play(src, format)` | 播放.`src` 為網址或 base64 之 data URL,`format` 為副檔名(未給或 `null` 為 `'mp3'`);兩者皆可為非空字串或非空字串陣列.輸入無效時發出 `error`,且不停止播放中之音源 |
+| `play(src, format)` | 播放.`src` 為網址或 base64 之 data URL,`format` 為小寫之副檔名;兩者皆可為非空字串或非空字串陣列.未給 `format` 或為 `null` 者以 `'mp3'` 處理,不由網址判斷:非 mp3 者須給予,選檔所得之 `blob:` 網址與無副檔名之網址亦同.輸入無效時發出 `error`,且不停止播放中之音源 |
 | `pause()`、`resume()` | 暫停、由暫停處續播.載入中亦可呼叫:載入中暫停者於載入完成後不開始播放,續播後才播放.未暫停時續播不動作 |
 | `stop()` | 停止並釋放音源,不發出 `end`;載入中亦可呼叫 |
 | `seek(r)` | 跳至比例 `r` 處(0～1 之數字;小於 0 視為 0,大於 1 視為 1).其他輸入或時長尚不可得時不動作 |
-| `getSeek()` | 回傳 `{ t, tall, r }`:目前秒數、總秒數、比例;時長不可得時(如載入中)`tall` 與 `r` 為 0.無音源時回傳 `null` |
+| `getSeek()` | 回傳 `{ t, tall, r }`:目前秒數(時長可得時不超過總秒數)、總秒數、比例(0～1);時長不可得時(如載入中)`tall` 與 `r` 為 0.無音源時回傳 `null` |
 | `getState()` | 回傳 `'loading'`、`'loaded'` 或 `'unloaded'`;無音源時回傳 `null` |
 | `on`、`once`、`off` 等 | 同 eventemitter3 |
 
 | 事件 | 時機 | 內容 |
 | --- | --- | --- |
-| `refresh` | 有音源時約每 50 毫秒一次(暫停時亦然),呼叫 `seek` 後另發一次 | `{ prog, timeNow, timeEnd, timeShow }`:百分比(0～100)、目前時間、總長、`目前時間/總長`;時長不可得時 `prog` 為 0,`timeEnd` 為 `00:00` |
+| `refresh` | 有音源時約每 50 毫秒一次(暫停時亦然),呼叫 `seek` 後另發一次(連續呼叫者合為一次;其後隨即停止或換曲者不發) | `{ prog, timeNow, timeEnd, timeShow }`:百分比(0～100)、目前時間、總長、`目前時間/總長`;時長不可得時 `prog` 為 0,`timeEnd` 為 `00:00` |
 | `end` | 播畢時一次 | 無 |
-| `error` | 失敗時一次 | `{ err }`:`err` 為 `Error`,其 `message` 見下表,`cause` 為原因 |
+| `error` | 失敗時一次;除輸入無效者外,發出前已再播放或停止者不發 | `{ err }`:`err` 為 `Error`,其 `message` 見下表,`cause` 為原因 |
 
 | `err.message` | 意義 |
 | --- | --- |
-| `invalid src: must be …`、`invalid format: must be …` | `play` 之輸入無效(無 `cause`),播放中之音源不受影響.`…` 為應給之種類 |
+| `invalid src: must be …`、`invalid format: must be …` | `play` 之輸入無效(無 `cause` 屬性),播放中之音源不受影響.`…` 為應給之種類 |
 | `can not play` | 建立、播放或暫停時拋錯 |
 | `loaderror` | 載入或解碼失敗,或格式不支援 |
 | `playerror` | 瀏覽器不允許播放 |
@@ -180,6 +259,20 @@ Add script for w-howler.
 監聽函數拋錯(或 `async` 監聽函數被拒絕)時,不影響其他監聽函數與播放,只於 console 輸出事件名稱與錯誤類型;需要細節者請於監聽函數內自行攔截.
 
 ## Breaking changes
+
+### 晚於 1.0.51 之版本
+
+正常播放時事件之次序與內容不變.下列情形之行為改變:
+
+| 項目 | 改前 | 改後 | 使用端 |
+| --- | --- | --- | --- |
+| 音源結尾時頁面忙碌,目前秒數大於總秒數 | `getSeek()` 之 `t` 大於 `tall`、`r` 大於 1,`refresh` 之 `prog` 大於 100,`timeNow` 大於 `timeEnd` | `t` 不超過 `tall`,`r` 至多為 1,`prog` 至多為 100,`timeNow` 不超過 `timeEnd` | 無;為此加上之限制可移除 |
+| `play` 於建立音源時失敗(如 base64 不合法),而於其 `error` 發出前再播放或停止 | 仍發出 `error`(`can not play`),其時已為新音源或已停止 | 不發出;連續失敗者只發最後一次 | 以 `error` 之次數計算失敗之音源者,須待 `error` 發出後才播放下一個 |
+| 呼叫 `seek` 後隨即換曲 | 新音源於約 1 毫秒時多發一次 `refresh`(百分比為 0) | 不發出 | 無 |
+| 同一段程式內連續多次呼叫 `seek` | 每次各另發一次 `refresh` | 合為一次,內容為最後之位置 | 以 `refresh` 之次數計算跳轉次數者改為自行計數 |
+| 跳轉於 howler 拋錯時 | 仍另發一次 `refresh` | 不另發 | 無 |
+| 跳轉之目標恰為某些整數秒(1002 秒以上,約 17 分鐘以上之音源才可能遇到) | 不跳轉 | 照常跳轉 | 無 |
+| 輸入無效之 `err` | 帶有值為 `undefined` 之 `cause` 屬性 | 無 `cause` 屬性 | 以 `'cause' in err` 判斷者留意;讀取 `err.cause` 者不受影響 |
 
 ### 晚於 1.0.50 之版本
 

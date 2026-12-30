@@ -106,6 +106,53 @@ describe('unit-browser-play', function() {
         assert.deepEqual(r, { state: null, errors: 0 })
     })
 
+    it('跳轉之秒數恰等於howler之聲音代號者照常跳轉', async function() {
+        let r = await page.evaluate(async () => {
+            let counter = Howler._counter
+            Howler._counter = -1 //使聲音代號為1, 短音源亦可跳至
+            let wh = new WHowler()
+            wh.play(urlWav(1500), 'wav')
+            while (!(wh.getSeek().t > 0)) {
+                await new Promise((resolve) => setTimeout(resolve, 10))
+            }
+            let id = Howler._howls[0]._sounds[0]._id
+            let { tall } = wh.getSeek()
+            wh.seek(id / tall)
+            let { t } = wh.getSeek()
+            wh.stop()
+            Howler._counter = counter
+            return { id, tall, t }
+        })
+        assert.equal(r.tall, 1.5)
+        assert.equal(r.id, 1, '對照: 跳轉之目標秒數等於聲音代號')
+        assert.ok(r.t >= 1 && r.t <= 1.5, JSON.stringify(r))
+    })
+
+    it('音源結尾時主執行緒忙碌而晚於結尾才取秒數者, 秒數不超過時長, 百分比不超過100', async function() {
+        let r = await page.evaluate(async () => {
+            let wh = new WHowler()
+            let rec = record(wh)
+            let pm = rec.until('end')
+            wh.play(urlWav(300), 'wav')
+            while (!(wh.getSeek().t > 0)) {
+                await new Promise((resolve) => setTimeout(resolve, 5))
+            }
+            let howl = Howler._howls[0]
+            let t0 = performance.now()
+            let raw = 0
+            while (raw <= 1 && performance.now() - t0 < 5000) { //占用主執行緒至howler之秒數大於時長
+                raw = howl.seek() / howl.duration()
+            }
+            let s = wh.getSeek()
+            await pm
+            return { raw, s, progs: rec.ls.filter((v) => v.k === 'refresh').map((v) => v.prog), ends: rec.count('end') }
+        })
+        assert.ok(r.raw > 1, `前提: howler之秒數大於時長(${r.raw})`)
+        assert.deepEqual(r.s, { t: r.s.tall, tall: r.s.tall, r: 1 })
+        assert.ok(Math.max(...r.progs) <= 100, JSON.stringify(r.progs))
+        assert.equal(r.ends, 1)
+    })
+
     for (let nm of ['data URL', '網址']) {
         it(`載入中換曲(前一首為${nm}): 後一首播至結束, 只有一次end而無error`, async function() {
             await page.evaluate(async (url) => {

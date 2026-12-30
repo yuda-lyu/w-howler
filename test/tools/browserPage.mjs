@@ -33,14 +33,25 @@ function genWav(ms) {
 }
 
 
-//bundleSrc, 打包src為全域變數WHowler
-async function bundleSrc() {
+//genMp3, 產生128kbps、44100Hz、單聲道之無聲MP3(MPEG1 Layer3, 各框之內容皆為0), 時長進位至整框(約26毫秒)
+function genMp3(ms) {
+    let n = Math.ceil(ms / (1152 / 44100 * 1000))
+    let b = Buffer.alloc(417 * n)
+    for (let i = 0; i < n; i++) {
+        b.set([0xFF, 0xFB, 0x90, 0xC4], 417 * i)
+    }
+    return b
+}
+
+
+//bundleSrc, 打包src, 預設為全域變數WHowler; 給out者改依其格式與名稱
+async function bundleSrc(out = { format: 'iife', name: 'WHowler' }) {
     let bundle = await rollup({
         input: fileURLToPath(new URL('../../src/WHowler.mjs', import.meta.url)),
         plugins: [nodeResolve({ browser: true }), commonjs()],
         onwarn: () => {},
     })
-    let { output } = await bundle.generate({ format: 'iife', name: 'WHowler' })
+    let { output } = await bundle.generate(out)
     await bundle.close()
     return output[0].code
 }
@@ -186,4 +197,65 @@ async function openBrowser() {
 }
 
 
-export { openBrowser, startServer }
+//openExample, 開瀏覽器以執行示範頁, 回傳{ newPage, close }
+//  newPage(html), 開新分頁顯示html, 其所載入之w-howler.umd.js(不論網址)改由src打包供給: 既有之dist可能為舊版; 其餘對外之請求一律中止並記於outs
+//    頁內另設opts(各次建立howler之格式)、live()(尚未清除之計時器中, 延遲為整秒者之毫秒數: 示範所用者皆為整秒, howler與本套件者否; howler之30秒閒置計時器不計)
+//    與fire(ms)(立即執行延遲為ms之計時器之內容, 免等待)
+async function openExample() {
+    let code = await bundleSrc({ format: 'umd', name: 'w-howler' })
+    let br = await wpw.launchChromium({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] })
+    let base = 'http://example.test'
+    let setExample = () => {
+        window.opts = []
+        window.kpLive = new Map()
+        for (let [set, clear, once] of [['setTimeout', 'clearTimeout', true], ['setInterval', 'clearInterval', false]]) {
+            let fSet = window[set]
+            let fClear = window[clear]
+            window[set] = (f, ms, ...args) => {
+                let id = fSet(() => {
+                    once && window.kpLive.delete(id)
+                    f(...args)
+                }, ms)
+                window.kpLive.set(id, { ms, f })
+                return id
+            }
+            window[clear] = (id) => {
+                window.kpLive.delete(id)
+                fClear(id)
+            }
+        }
+        window.live = () => [...window.kpLive.values()].map((v) => v.ms).filter((ms) => ms >= 1000 && ms % 1000 === 0 && ms !== 30000).sort((a, b) => a - b)
+        window.fire = (ms) => [...window.kpLive.values()].filter((v) => v.ms === ms).forEach((v) => v.f())
+    }
+    let hookHowl = () => {
+        let init = window.Howl.prototype.init
+        window.Howl.prototype.init = function(o) {
+            window.opts.push(o.format)
+            return init.call(this, o)
+        }
+    }
+    let newPage = async (html) => {
+        let page = await br.newPage()
+        let errs = [] //未捕捉之例外
+        let outs = [] //對外之請求
+        page.on('pageerror', (err) => errs.push(err.message))
+        await page.addInitScript(setExample)
+        await page.route('**/*', (route) => {
+            let url = route.request().url()
+            if (url === `${base}/`) {
+                return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
+            }
+            if (url.endsWith('/dist/w-howler.umd.js')) {
+                return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: `${code}\n;(${hookHowl})()` })
+            }
+            outs.push(url)
+            return route.abort()
+        })
+        await page.goto(`${base}/`)
+        return { page, errs, outs }
+    }
+    return { newPage, close: () => br.close() }
+}
+
+
+export { openBrowser, openExample, startServer, genMp3, genWav }

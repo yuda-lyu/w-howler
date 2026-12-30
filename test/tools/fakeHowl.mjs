@@ -131,6 +131,9 @@ class FakeHowl {
             return this.t
         }
         this.calls.push(['seek', ...args])
+        if (args.length === 1 && args[0] === 1001) { //同howler, 只給一個引數而恰等於聲音代號者為查詢
+            return this.t
+        }
         this.t = args[0]
         return this
     }

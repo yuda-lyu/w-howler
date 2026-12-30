@@ -6,13 +6,20 @@
         <title>w-howler</title>
 
         <script src="../dist/w-howler.umd.js"></script>
-        <script>
-            let WHowler = window['w-howler']
-        </script>
 
     </head>
 
     <body style="padding:0; margin:0; font-family:'Microsoft JhengHei','Avenir','Helvetica';">
+
+        <script>
+            let WHowler = window['w-howler']
+
+            //getFormat, 由檔名取小寫之副檔名作為格式, 因選檔所得之blob網址無副檔名; 檔名亦無副檔名者不給(以mp3處理)
+            function getFormat(name){
+                let m=name.match(/\.([^.]+)$/)
+                return m?m[1].toLowerCase():undefined
+            }
+        </script>
 
         <div style="margin:20px; padding-bottom:10px;">
             <div style="font-size:1.5rem; padding-bottom:5px;">1. Normal play</div>
@@ -26,20 +33,23 @@
 
             function whPlay1(ele){
                 let src
+                let format
                 try{
                     let files=ele.files
                     let file=files[0]
                     src=URL.createObjectURL(file)
+                    format=getFormat(file.name)
                 }
                 catch (e) {
                     return
                 }
-          
+
+                //whStop1
                 whStop1()
-          
+
                 //play
                 wh1 = new WHowler()
-                wh1.play(src)
+                wh1.play(src,format)
 
                 //getSeek
                 wh1.timer=setInterval(function(){
@@ -47,9 +57,9 @@
                 },1000)
 
                 //error
-                wh1.on('error',function(err){
-                    console.log(err)
+                wh1.on('error',function({ err }){
                     whStop1()
+                    document.querySelector('#msg1').innerHTML=err.message
                 })
 
                 //end
@@ -82,14 +92,15 @@
 
         <script>
             let wh2=null
-            let n=0
 
             function whPlay2(ele){
                 let src
+                let format
                 try{
                     let files=ele.files
                     let file=files[0]
                     src=URL.createObjectURL(file)
+                    format=getFormat(file.name)
                 }
                 catch (e) {
                     return
@@ -99,53 +110,41 @@
                 whStop2()
 
                 //play
-                n++
-                let id=n
                 wh2 = new WHowler()
-                wh2.play(src)
+                wh2.play(src,format)
 
                 //getSeek
                 wh2.timer=setInterval(function(){
                     document.querySelector('#msg2').innerHTML=JSON.stringify(wh2.getSeek())
                 },1000)
 
-                //seek, 第6秒seek指定比例位置
-                setTimeout(function(){
-                    if(id!==n){
-                        return
-                    }
-                    try{
+                //steps, 於whStop2清除, 故停止、播畢、失敗或改選他檔後不再執行
+                wh2.steps=[
+
+                    //seek, 第6秒seek指定比例位置
+                    setTimeout(function(){
                         console.log('wh2.seek(0.5)')
                         wh2.seek(0.5) //直接跳到歌曲一半處
-                    }catch(e){}
-                },6000)
+                    },6000),
 
-                //pause, 第9秒pause
-                setTimeout(function(){
-                    if(id!==n){
-                        return
-                    }
-                    try{
+                    //pause, 第9秒pause
+                    setTimeout(function(){
                         console.log('wh2.pause')
                         wh2.pause()
-                    }catch(e){}
-                },9000)
+                    },9000),
 
-                //resume, 第12秒resume
-                setTimeout(function(){
-                    if(id!==n){
-                        return
-                    }
-                    try{
+                    //resume, 第12秒resume
+                    setTimeout(function(){
                         console.log('wh2.resume')
                         wh2.resume()
-                    }catch(e){}
-                },12000)
+                    },12000),
+
+                ]
 
                 //error
-                wh2.on('error',function(err){
-                    console.log(err)
+                wh2.on('error',function({ err }){
                     whStop2()
+                    document.querySelector('#msg2').innerHTML=err.message
                 })
 
                 //end
@@ -159,6 +158,9 @@
                 try{
                     wh2.stop()
                     clearInterval(wh2.timer)
+                    wh2.steps.forEach(function(t){
+                        clearTimeout(t)
+                    })
                 }
                 catch(e){
                     // console.log(e)
@@ -168,7 +170,7 @@
             }
 
         </script>
-        
+
     </body>
 
 </html>

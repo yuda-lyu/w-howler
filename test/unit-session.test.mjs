@@ -393,6 +393,37 @@ describe('unit-session', function() {
             assert.equal(wh.getState(), 'loading')
         })
 
+        //呼叫seek後1毫秒內換到下一首之各種方式
+        let kpNext = {
+            '直接換曲': () => wh.play('b.mp3'),
+            '停止後換曲': () => {
+                wh.stop()
+                wh.play('b.mp3')
+            },
+            '播畢而於end監聽函數內換曲': (h) => {
+                wh.once('end', () => wh.play('b.mp3'))
+                h.fire('end', 1001)
+            },
+            '失敗而於error監聽函數內換曲': (h) => {
+                wh.once('error', () => wh.play('b.mp3'))
+                h.fire('playerror', 1001, 'why')
+            },
+        }
+        for (let nm in kpNext) {
+            it(`呼叫seek後隨即${nm}, 前一首之seek不使後一首提早發refresh`, function() {
+                let h = playLoaded(100)
+                ls.length = 0
+                wh.seek(0.5)
+                kpNext[nm](h)
+                tick(40)
+                assert.equal(instances.length, 2)
+                assert.equal(wh.getState(), 'loading')
+                assert.equal(count('refresh'), 0)
+                tick(20)
+                assert.equal(count('refresh'), 1)
+            })
+        }
+
         it('兩個實例互不影響', function() {
             let h = playLoaded(100)
             let wh2 = new WHowler()
@@ -448,6 +479,75 @@ describe('unit-session', function() {
             assert.equal(errs()[0].message, 'can not play')
             assert.ok(errs()[0].cause === e)
         })
+
+        //playBad, 播放而建構拋錯, 其後之替身恢復正常; 回傳所拋之錯誤
+        let playBad = (msg = 'x') => {
+            let e = new Error(msg)
+            resetFake({ errNew: e })
+            wh.play('bad.mp3')
+            resetFake()
+            return e
+        }
+
+        it('建構拋錯後, 於其error發出前播放另一音源者, 不於新音源期間發出該error, 新音源照常播放', function() {
+            playBad()
+            wh.play('b.mp3')
+            assert.equal(instances.length, 1)
+            instances[0].loaded(100)
+            tick(40)
+            assert.deepEqual(ls, [])
+            assert.equal(wh.getState(), 'loaded')
+            assert.deepEqual(instances[0].calls, [['play']])
+        })
+
+        it('建構拋錯後, 於其error發出前停止者, 不發該error', function() {
+            playBad()
+            wh.stop()
+            tick(100)
+            assert.deepEqual(ls, [])
+        })
+
+        it('連續兩次播放皆於建構拋錯者, 只發後一次之error', function() {
+            playBad('1')
+            let e = playBad('2')
+            tick(100)
+            assert.deepEqual(names(), ['error'])
+            assert.equal(errs()[0].message, 'can not play')
+            assert.ok(errs()[0].cause === e)
+        })
+
+        it('建構拋錯後, 其後只有無效輸入之play與pause、resume、seek者, 該error照發', function() {
+            let e = playBad()
+            wh.play('')
+            wh.pause()
+            wh.resume()
+            wh.seek(0.5)
+            tick(100)
+            assert.deepEqual(errs().map((err) => err.message.slice(0, 12)), ['can not play', 'invalid src:'])
+            assert.ok(errs()[0].cause === e)
+        })
+
+        it('建構拋錯之error於呼叫play後才註冊者亦收得到', function() {
+            wh = new WHowler()
+            let e = playBad()
+            wh.on('error', (m) => ls.push(['error', m]))
+            assert.deepEqual(ls, [])
+            tick(5)
+            assert.equal(errs().length, 1)
+            assert.ok(errs()[0].cause === e)
+        })
+
+        for (let [cause, has] of [[4, true], [0, true], ['', true], [null, true], [undefined, false]]) {
+            it(`howler所給之原因為${JSON.stringify(cause)}時, err${has ? '之cause即為該值' : '無cause屬性'}`, function() {
+                wh.play('a.mp3')
+                instances[0].fire('loaderror', 1001, cause)
+                tick(5)
+                let [err] = errs()
+                assert.equal(err.message, 'loaderror')
+                assert.equal(Object.hasOwn(err, 'cause'), has)
+                assert.ok(err.cause === cause)
+            })
+        }
 
         it('播放拋錯時發error並卸載新建者, 不留計時器', function() {
             let e = new Error('x')
@@ -549,6 +649,13 @@ describe('unit-session', function() {
             assert.deepEqual(instances[0].opt.format, ['webm', 'mp3'])
         })
 
+        it('src與format可為只有一項之陣列', function() {
+            wh.play(['a.wav'], ['wav'])
+            tick(5)
+            assert.deepEqual(errs(), [])
+            assert.deepEqual([instances[0].opt.src, instances[0].opt.format], [['a.wav'], ['wav']])
+        })
+
         it('輸入無效之error於呼叫play後才註冊者亦收得到', function() {
             let wh2 = new WHowler()
             let n = 0
@@ -556,6 +663,68 @@ describe('unit-session', function() {
             wh2.on('error', () => n++)
             tick(5)
             assert.equal(n, 1)
+        })
+
+        it('輸入無效之err無cause屬性', function() {
+            wh.play('')
+            wh.play('a.mp3', '')
+            tick(5)
+            assert.equal(errs().length, 2)
+            assert.deepEqual(errs().map((err) => 'cause' in err), [false, false])
+        })
+
+        it('輸入無效之error不因其後之播放或停止而取消', function() {
+            wh.play('')
+            wh.play('b.mp3')
+            tick(5)
+            assert.deepEqual(names(), ['error'])
+            wh.play('')
+            wh.stop()
+            tick(5)
+            assert.deepEqual(names(), ['error', 'error'])
+        })
+
+        //watchArr, 包裝陣列以記錄所讀取之索引
+        let watchArr = (arr) => {
+            let ks = []
+            let p = new Proxy(arr, {
+                get(o, k) {
+                    if (typeof k === 'string' && /^\d+$/.test(k)) {
+                        ks.push(Number(k))
+                    }
+                    return o[k]
+                },
+            })
+            return { p, ks }
+        }
+
+        //檢查須由首項起, 遇無效即停; 以所讀取之索引驗
+        for (let [nm, set, ns] of [
+            ['第1項即無效', (arr) => arr.fill('a', 1), [0]],
+            ['只有第1項有值而其餘為空洞', (arr) => arr.fill('a', 0, 1), [0, 1]],
+            ['第3項無效', (arr) => arr.fill('a').fill('', 2, 3), [0, 1, 2]],
+        ]) {
+            for (let k of ['src', 'format']) {
+                it(`${k}為陣列而${nm}者, 檢查至該項即停並發error`, function() {
+                    let { p, ks } = watchArr(set(Array(1000)))
+                    k === 'src' ? wh.play(p) : wh.play('a.mp3', p)
+                    assert.deepEqual(ks, ns)
+                    tick(5)
+                    assert.deepEqual(errs().map((err) => err.message.split(':')[0]), [`invalid ${k}`])
+                    assert.equal(instances.length, 0)
+                })
+            }
+        }
+
+        it('src與format為陣列者各項只讀一次, 交給howler者為副本, 其後改動原陣列不影響播放', function() {
+            let src = watchArr(['a.webm', 'a.mp3'])
+            let format = watchArr(['webm', 'mp3'])
+            wh.play(src.p, format.p)
+            assert.deepEqual([src.ks, format.ks], [[0, 1], [0, 1]])
+            src.p[0] = 'x.webm'
+            format.p.length = 0
+            assert.deepEqual(instances[0].opt.src, ['a.webm', 'a.mp3'])
+            assert.deepEqual(instances[0].opt.format, ['webm', 'mp3'])
         })
 
     })

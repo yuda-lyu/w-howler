@@ -9,3 +9,4 @@
 | 2026-12-29 | 自有套件 | w-audioplayer-vue | #3 未註冊 `error` 監聽函數,音源無法播放時畫面沒有任何提示;且失敗後不再有 `refresh` 與 `end`,不會自動播下一首.建議註冊 `error` 並顯示訊息 | `src/components/WAudioplayerVue.vue` 之 `mounted` 只註冊 `refresh`、`end` |
 | 2026-12-29 | 自有套件 | w-audioplayer-vue | #4 清除全部項目時呼叫 `pause()` 而非 `stop()`,音源與計時器仍在,`refresh` 續發.建議改呼叫 `stop()` | `src/components/WAudioplayerVue.vue` 之 `adReset` |
 | 2026-12-29 | 自有套件 | w-howler | #5 承接 #1、#2:皆已採納並完成 | `package.json`、規則帳本 R7 |
+| 2026-12-30 | 自有套件 | w-howler | #6 跳轉時一併給 howler 聲音代號(`howl.seek(秒數, id)`):現只給秒數,恰等於聲音代號(首個音源為 1002,其後遞增)時 howler 視為查詢而不跳轉.只影響約 17 分鐘以上之音源且恰跳至該整數秒者 | `src/WHowler.mjs` 之 `seek`;howler 2.2.4 `src/howler.core.js` 之 `seek` 於只有一個引數時先比對聲音代號;規則帳本 L4.**處置(2026-12-30)**:主控裁定採用,已完成 |

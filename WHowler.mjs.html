@@ -84,17 +84,30 @@ function toSec(v) {
 }
 
 
-//isStrs, 非空字串, 或元素皆為非空字串之非空陣列; 先展開使空洞亦受檢
-function isStrs(v) {
-    let vs = Array.isArray(v) ? [...v] : [v]
-    return vs.length > 0 &amp;&amp; vs.every(isestr)
+//getStrs, 非空字串者原樣回傳, 元素皆為非空字串之非空陣列者回傳副本, 其他為null
+//  自索引0起逐項取值檢查, 遇無效(含空洞)即停, 通過者才收入副本, 故長度很大之稀疏陣列亦立即判定
+function getStrs(v) {
+    if (!Array.isArray(v)) {
+        return isestr(v) ? v : null
+    }
+    let rs = []
+    for (let i = 0; i &lt; v.length; i++) {
+        let s = v[i]
+        if (!isestr(s)) {
+            return null
+        }
+        rs.push(s)
+    }
+    return rs.length > 0 ? rs : null
 }
 
 
-//genErr, 事件error之err, msg為固定字樣; cause以賦值給予, 因較舊之瀏覽器不收Error之第2參數
+//genErr, 事件error之err, msg為固定字樣; cause以賦值給予, 因較舊之瀏覽器不收Error之第2參數; 沒有成因者不設此屬性
 function genErr(msg, cause) {
     let err = new Error(msg)
-    err.cause = cause
+    if (cause !== undefined) {
+        err.cause = cause
+    }
     return err
 }
 
@@ -117,7 +130,7 @@ function unload(howl) {
  *
  * 回傳物件之方法：
  *
- * play(src, format)：播放音源。src為網址或base64之data URL，須為非空字串或非空字串陣列(由howler取第一個可播放者)。format為副檔名，須為非空字串或非空字串陣列，未給或null時為'mp3'。輸入無效時發出error，且不停止播放中之音源
+ * play(src, format)：播放音源。src為網址或base64之data URL，須為非空字串或非空字串陣列(由howler取第一個可播放者)。format為小寫之副檔名，須為非空字串或非空字串陣列，未給或null時為'mp3'，不由網址判斷，故非mp3者(含選檔所得之blob:網址、無副檔名之網址)須給予。輸入無效時發出error，且不停止播放中之音源
  *
  * pause()：暫停，載入中呼叫者於載入完成後不開始播放
  *
@@ -127,7 +140,7 @@ function unload(howl) {
  *
  * seek(r)：跳至比例r處，r須為有限數字，小於0視為0，大於1視為1，其他輸入或時長尚不可得時不動作
  *
- * getSeek()：回傳{ t, tall, r }，t為目前秒數，tall為總秒數，r為0至1之比例，時長不可得時(如載入中)tall與r為0；無音源時回傳null
+ * getSeek()：回傳{ t, tall, r }，t為目前秒數(時長可得時不超過tall)，tall為總秒數，r為0至1之比例，時長不可得時(如載入中)tall與r為0；無音源時回傳null
  *
  * getState()：回傳'loading'、'loaded'或'unloaded'；無音源時回傳null
  *
@@ -135,11 +148,11 @@ function unload(howl) {
  *
  * 回傳物件之事件：
  *
- * refresh：有音源時約每50毫秒一次，暫停時亦然，呼叫seek後另發一次。傳入{ prog, timeNow, timeEnd, timeShow }，prog為0至100之百分比，timeNow與timeEnd為'mm:ss'(滿1小時為'hh:mm:ss')，timeShow為'timeNow/timeEnd'。時長不可得時prog為0，timeEnd為'00:00'
+ * refresh：有音源時約每50毫秒一次，暫停時亦然，呼叫seek後另發一次(連續呼叫者合為一次，其後隨即停止或換曲者不發)。傳入{ prog, timeNow, timeEnd, timeShow }，prog為0至100之百分比，timeNow與timeEnd為'mm:ss'(滿1小時為'hh:mm:ss')，timeShow為'timeNow/timeEnd'。時長不可得時prog為0，timeEnd為'00:00'
  *
  * end：播畢時一次，無傳入值
  *
- * error：失敗時一次，傳入{ err }，err為Error，其message為'invalid src: must be …'、'invalid format: must be …'(輸入無效)、'can not play'(建立、播放或暫停時拋錯)、'loaderror'(載入或解碼失敗、格式不支援)或'playerror'(瀏覽器不允許播放)，後三者之err.cause為原因。除輸入無效者外，音源已停止並釋放
+ * error：失敗時一次，傳入{ err }，err為Error，其message為'invalid src: must be …'、'invalid format: must be …'(輸入無效)、'can not play'(建立、播放或暫停時拋錯)、'loaderror'(載入或解碼失敗、格式不支援)或'playerror'(瀏覽器不允許播放)，後三者之err.cause為原因，輸入無效者無cause屬性。除輸入無效者外，音源已停止並釋放，且發出前已再播放或停止者不發
  *
  * 監聽函數拋錯或所回傳之Promise被拒絕時，不影響其他監聽函數與播放，只於console輸出事件名稱與錯誤類型
  *
@@ -172,8 +185,11 @@ function unload(howl) {
 function WHowler() {
 
     //ses, 目前之工作階段, 一次播放為一個; 無音源時為null
-    //  howl與timer為其howler與refresh計時器; want為使用端是否要播放; loaded為是否載入完成; id為howler之聲音代號; on為howler是否播放中; busy為已要求播放而howler尚未實際開始
+    //  howl與timer為其howler與refresh計時器; tmSeek為呼叫seek後另發refresh之計時器; want為使用端是否要播放; loaded為是否載入完成; id為howler之聲音代號; on為howler是否播放中; busy為已要求播放而howler尚未實際開始
     let ses = null
+
+    //tmFail, 建立howler時拋錯者延後發出error之計時器; 該次播放沒有工作階段可持有, 其後再播放或停止時由stop清除
+    let tmFail = null
 
     //ev
     let ev = evem()
@@ -195,11 +211,16 @@ function WHowler() {
         if (s === null || s.tall === 0) {
             return
         }
+        let t = Math.min(Math.max(r, 0), 1) * s.tall
         try {
-            ses.howl.seek(Math.min(Math.max(r, 0), 1) * s.tall)
+            //一併給聲音代號: howler之seek只收到一個引數時, 恰等於某聲音代號者視為查詢而不跳轉; 尚未播放過者沒有代號
+            ses.id === undefined ? ses.howl.seek(t) : ses.howl.seek(t, ses.id)
         }
-        catch (e) {}
-        setTimeout(emitRefresh, 1) //延後發出, 避免於refresh監聽函數內呼叫seek時遞迴
+        catch (e) {
+            return
+        }
+        clearTimeout(ses.tmSeek)
+        ses.tmSeek = setTimeout(emitRefresh, 1) //延後發出, 避免於refresh監聽函數內呼叫seek時遞迴
     }
     ev.seek = seek
 
@@ -213,6 +234,9 @@ function WHowler() {
             if (isNumber(t) &amp;&amp; isNumber(tall)) {
                 t = toSec(t)
                 tall = toSec(tall)
+                if (tall > 0) { //howler之秒數以經過時間推算, 播畢之事件送達前可大於時長
+                    t = Math.min(t, tall)
+                }
                 return {
                     t,
                     tall,
@@ -253,12 +277,14 @@ function WHowler() {
 
     //stop, 工作階段之唯一收尾處(停止、換曲、播畢、失敗皆經此), 可重複呼叫
     function stop() {
+        clearTimeout(tmFail)
         if (ses === null) {
             return
         }
-        let { howl, timer } = ses
+        let { howl, timer, tmSeek } = ses
         ses = null
         clearInterval(timer)
+        clearTimeout(tmSeek)
         unload(howl)
     }
     ev.stop = stop
@@ -273,11 +299,13 @@ function WHowler() {
         }
 
         //check, 須先於stop, 輸入無效時不影響播放中之音源
-        if (!isStrs(src)) {
+        src = getStrs(src)
+        if (src === null) {
             emitError('invalid src: must be a non-empty string or a non-empty array of non-empty strings')
             return
         }
-        if (!isStrs(format)) {
+        format = getStrs(format)
+        if (format === null) {
             emitError('invalid format: must be a non-empty string or a non-empty array of non-empty strings')
             return
         }
@@ -367,7 +395,7 @@ function WHowler() {
         }
         catch (err) {
             stop()
-            emitError('can not play', err)
+            tmFail = emitError('can not play', err)
             return
         }
 
@@ -377,9 +405,9 @@ function WHowler() {
     }
     ev.play = play
 
-    //emitError, 延後發出, 使呼叫play後才註冊之監聽函數亦能收到
+    //emitError, 延後發出, 使呼叫play後才註冊之監聽函數亦能收到; 回傳其計時器
     function emitError(msg, cause) {
-        setTimeout(() => {
+        return setTimeout(() => {
             emit('error', { err: genErr(msg, cause) })
         }, 1)
     }
@@ -415,7 +443,7 @@ export default WHowler
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 01:49:25 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 17:56:56 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
